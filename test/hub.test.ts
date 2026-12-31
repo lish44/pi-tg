@@ -118,9 +118,40 @@ test("没有生成新图时不发，图片发送失败时告知保存位置", as
   await fake.waitFor("image-failed 完成");
   assert.ok(!fake.calls.some(({ method }) => method === "sendPhoto"));
   writeFileSync(join(root, "alpha", "cat.png"), "png");
-  fake.failures.set("sendPhoto", { status: 400, description: "too big" });
+  for (const method of ["sendPhoto", "sendDocument"]) fake.failures.set(method, { status: 400, description: "too big" });
   fake.say("image", thread);
-  await fake.waitFor("图片没有发出去");
+  await fake.waitFor("文件没有发出去");
+});
+
+test("按格式发送文件，原图和其他格式按普通文件发", async () => {
+  const thread = await open("alpha");
+  const cases = [
+    ["a.PNG", "sendPhoto", "photo"],
+    ["a.gif", "sendAnimation", "animation"],
+    ["a.mp4", "sendVideo", "video"],
+    ["a.mp3", "sendAudio", "audio"],
+    ["a.zip", "sendDocument", "document"],
+    ["b.png original", "sendDocument", "document"],
+  ] as const;
+  for (const [input, method, field] of cases) {
+    const name = input.split(" ")[0]!;
+    writeFileSync(join(root, "alpha", name), "data");
+    fake.say(`send ${input}`, thread);
+    await fake.waitFor(`send ${input} 完成`);
+    const call = fake.calls.findLast((c) => c.method === method);
+    assert.equal(call?.params[field], `${name}:data`);
+    assert.equal(call?.params.caption, "说明");
+    assert.equal(call?.params.message_thread_id, String(thread));
+  }
+});
+
+test("图片不能当照片发时，改按文件发", async () => {
+  writeFileSync(join(root, "alpha", "long.png"), "data");
+  fake.failures.set("sendPhoto", { status: 400, description: "PHOTO_INVALID_DIMENSIONS" });
+  const thread = await open("alpha");
+  fake.say("send long.png", thread);
+  await fake.waitFor("send long.png 完成");
+  assert.equal(fake.calls.find(({ method }) => method === "sendDocument")?.params.document, "long.png:data");
 });
 
 test("/btw 新开话题，从当前会话分叉，原话题不受影响", async () => {

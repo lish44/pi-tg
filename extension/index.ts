@@ -1,11 +1,13 @@
 /** 由 pi-tg 启动的 Pi 会加载这个扩展；电脑上直接运行的 Pi 不受影响。 */
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { dangerOf } from "./danger.ts";
 
 const CONFIRM_TIMEOUT_MS = 5 * 60_000;
+
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 const APP_GUIDE = `创建或更新一个 Telegram 按钮小应用，用户在手机上确认源码后才会运行。
 source 是一个 TypeScript 模块，默认导出一个函数：
@@ -39,6 +41,28 @@ export default function (pi: ExtensionAPI) {
       writeFileSync(join(dir, `${name}.ts`), source);
       const text = `已保存 .pi-tg/${name}.ts，正在等用户确认。运行结果会直接显示在 Telegram 里。`;
       return { content: [{ type: "text", text }], details: { name } };
+    },
+  });
+
+  // 这里只检查文件，由 pi-tg 收到工具结果后发送，和文字回复保持先后顺序
+  pi.registerTool({
+    name: "telegram_send",
+    label: "Telegram Send",
+    description:
+      "把电脑上的一个文件发到当前 Telegram 对话，上限 50 MB。png/jpg/webp、gif、mp4、mp3/m4a 可以直接看或播放，其他格式按文件发。",
+    parameters: Type.Object({
+      path: Type.String({ description: "绝对路径，或相对项目目录的路径" }),
+      caption: Type.Optional(Type.String({ maxLength: 1024, description: "显示在文件下方的纯文字说明" })),
+      original: Type.Optional(Type.Boolean({ description: "发原文件不压缩。需要看清像素细节时用" })),
+    }),
+    async execute(_id, { path, caption, original }, _signal, _onUpdate, ctx) {
+      const file = resolve(ctx.cwd, path);
+      const stat = statSync(file);
+      if (!stat.isFile()) throw new Error(`不是文件：${file}`);
+      if (!stat.size) throw new Error(`文件是空的：${file}`);
+      if (stat.size > MAX_FILE_BYTES) throw new Error(`文件超过 50 MB，发不了：${file}`);
+      const text = "已交给 Telegram 发送。如果发送失败，用户会看到提示。";
+      return { content: [{ type: "text", text }], details: { path: file, caption, original } };
     },
   });
 }

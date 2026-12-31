@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, extname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export interface Message {
@@ -38,6 +38,25 @@ const TEXT_LIMIT = 4_096;
 const POLL_SECONDS = 50;
 const MAX_ATTEMPTS = 4;
 const UPLOAD_MS = 120_000;
+const PHOTO_BYTES = 10 * 1024 * 1024;
+
+/** 能在聊天里直接看或播放的格式；其余按普通文件发 */
+const MEDIA: Record<string, "photo" | "video" | "animation" | "audio"> = {
+  ".png": "photo",
+  ".jpg": "photo",
+  ".jpeg": "photo",
+  ".webp": "photo",
+  ".gif": "animation",
+  ".mp4": "video",
+  ".mp3": "audio",
+  ".m4a": "audio",
+};
+
+export interface FileOptions {
+  caption?: string;
+  /** 按普通文件发，不压缩 */
+  original?: boolean;
+}
 
 export class TelegramError extends Error {
   readonly code: number;
@@ -120,13 +139,29 @@ export class Telegram {
     }
   }
 
-  /** 发送本地图片，上限 10 MB。 */
-  async sendPhoto(thread: number, path: string): Promise<void> {
-    const form = new FormData();
-    form.append("chat_id", String(this.#chat));
-    if (thread) form.append("message_thread_id", String(thread));
-    form.append("photo", new Blob([await readFile(path)]), basename(path));
-    await this.call("sendPhoto", form, AbortSignal.timeout(UPLOAD_MS));
+  /** 发送本地文件，上限 50 MB。图片、视频和音频可以在聊天里直接看或播放。 */
+  async sendFile(thread: number, path: string, { caption, original }: FileOptions = {}): Promise<void> {
+    const file = new Blob([await readFile(path)]);
+    const upload = async (kind: string) => {
+      const form = new FormData();
+      form.append("chat_id", String(this.#chat));
+      if (thread) form.append("message_thread_id", String(thread));
+      if (caption) form.append("caption", caption);
+      if (kind === "video") form.append("supports_streaming", "true");
+      form.append(kind, file, basename(path));
+      const method = `send${kind[0]!.toUpperCase()}${kind.slice(1)}`;
+      await this.call(method, form, AbortSignal.timeout(UPLOAD_MS));
+    };
+    const kind = (!original && MEDIA[extname(path).toLowerCase()]) || "document";
+    if (kind !== "photo") return upload(kind);
+    if (file.size > PHOTO_BYTES) return upload("document");
+    try {
+      await upload("photo");
+    } catch (error) {
+      // 尺寸或长宽比超限的图片不能当照片发，改按文件发
+      if (!(error instanceof TelegramError) || error.code !== 400) throw error;
+      await upload("document");
+    }
   }
 
   async edit(message: number, content: Content, buttons?: Button[][]): Promise<void> {

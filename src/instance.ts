@@ -4,11 +4,11 @@ import { Activity } from "./activity.ts";
 import type { Dialogs } from "./dialogs.ts";
 import { restoreCommand } from "./menu.ts";
 import { type Data, type PiCommand, PiProcess } from "./pi.ts";
-import type { Telegram } from "./telegram.ts";
+import type { FileOptions, Telegram } from "./telegram.ts";
 
 const EXTENSION = join(import.meta.dirname, "../extension/index.ts");
 const PHONE_HINT =
-  "用户正在手机上通过 Telegram 和你对话。回复尽量简短，先说结论。需要重复执行的操作可以用 telegram_app 做成按钮。generate_image 和 edit_image 成功后，图片会自动发到对话里。";
+  "用户正在手机上通过 Telegram 和你对话。回复尽量简短，先说结论。需要重复执行的操作可以用 telegram_app 做成按钮。generate_image 和 edit_image 成功后，图片会自动发到对话里；其他图片、视频、音频和文件要给用户看时，用 telegram_send 发送。";
 const IMAGE_TOOLS = new Set(["generate_image", "edit_image"]);
 
 // 分叉会带上原话题没做完的任务，不说明的话模型会接着做
@@ -143,6 +143,7 @@ export class Instance {
         break;
       case "tool_execution_end":
         if (event.toolName === "telegram_app" && !event.isError) this.#options.onApp(event.result.details.name);
+        if (event.toolName === "telegram_send" && !event.isError) this.#sendFile(event.result.details.path, event.result.details);
         if (IMAGE_TOOLS.has(event.toolName) && !event.isError) this.#sendImage(event.result.details);
         break;
       case "message_end": {
@@ -170,13 +171,16 @@ export class Instance {
 
   /** 工具失败时也可能带 path（指向原图），有 bytes 才说明生成了新图。 */
   #sendImage({ path, bytes }: { path?: string; bytes?: number } = {}): void {
-    if (!path || !bytes) return;
+    if (path && bytes) this.#sendFile(path);
+  }
+
+  #sendFile(path: string, options?: FileOptions): void {
     const { telegram, thread } = this.#options;
     this.#outbox = this.#outbox
-      .then(() => telegram.sendPhoto(thread, path))
+      .then(() => telegram.sendFile(thread, path, options))
       .catch((error: unknown) => {
         console.error(error);
-        return telegram.send(thread, { markdown: `⚠️ 图片没有发出去，保存在电脑上：${path}` });
+        return telegram.send(thread, { markdown: `⚠️ 文件没有发出去，保存在电脑上：${path}` });
       })
       .catch(console.error);
   }

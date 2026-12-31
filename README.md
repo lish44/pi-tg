@@ -27,7 +27,7 @@ npm run service install   # 或设为开机自启；还有 uninstall / restart /
 | `/model` `/think` `/compact` | 换模型、调思考强度、压缩上下文 |
 | 其他斜杠命令 | 交给 Pi。菜单里的名字会自动还原，例如 `/skill_my_tool` → `/skill:my-tool` |
 
-支持文字、图片和语音。Pi 装有 `generate_image`、`edit_image` 工具时，做好的图片会自动发到话题里。`/close` 会给出在电脑上接着聊的命令，旁会话的话题会一并删除；不要在两边同时打开同一个会话。
+支持文字、图片和语音。Pi 装有 `generate_image`、`edit_image` 工具时，做好的图片会自动发到话题里；电脑上已有的图片、视频、音频和其他文件，让 Pi 发过来就行，单个上限 50 MB。`/close` 会给出在电脑上接着聊的命令，旁会话的话题会一并删除；不要在两边同时打开同一个会话。
 
 ## 语音
 
@@ -65,7 +65,7 @@ Telegram ─ telegram.ts ─ hub.ts ─┬─ commands.ts   斜杠命令
                                  ├─ voice.ts      本地语音转文字
                                  ├─ dialogs.ts    按钮确认和文字输入
                                  └─ apps.ts       小应用（app-runner.ts 是子进程入口）
-extension/                       加载到 Pi 里：危险命令拦截、telegram_app 工具
+extension/                       加载到 Pi 里：危险命令拦截，telegram_app、telegram_send 工具
 ```
 
 常见扩展：

@@ -41,6 +41,11 @@ function receive(command: { id: string; type: string; message?: string; confirme
     const details = { path: join(process.cwd(), "cat.png"), ...(message === "image" ? { bytes: 3 } : {}) };
     send({ type: "tool_execution_end", toolName: "generate_image", isError: false, result: { details } });
     reply(`${message} 完成`);
+  } else if (message.startsWith("send ")) {
+    const [, name = "", option] = message.split(" ");
+    const details = { path: join(process.cwd(), name), caption: "说明", original: option === "original" };
+    send({ type: "tool_execution_end", toolName: "telegram_send", isError: false, result: { details } });
+    reply(`${message} 完成`);
   } else {
     reply(`${basename(process.cwd())}:${session}:${message}${fork ? ` 分叉自${fork}` : ""}`);
   }
