@@ -11,6 +11,9 @@ const PHONE_HINT =
   "用户正在手机上通过 Telegram 和你对话。回复尽量简短，先说结论。需要重复执行的操作可以用 telegram_app 做成按钮。generate_image 和 edit_image 成功后，图片会自动发到对话里。";
 const IMAGE_TOOLS = new Set(["generate_image", "edit_image"]);
 
+// 分叉会带上原话题没做完的任务，不说明的话模型会接着做
+const ASIDE_HINT = "（这是从原话题分出来的旁会话。原来的任务仍在原话题里进行，不要接着做，只处理下面的内容。）";
+
 type Prompt = Extract<RpcCommand, { type: "prompt" }>;
 type Images = Prompt["images"];
 
@@ -21,6 +24,8 @@ export interface InstanceOptions {
   cwd: string;
   sessionId: string;
   piCommand: string;
+  /** 首次启动时从这个会话分叉，用于旁会话 */
+  forkFrom?: string;
   /** 模型用 telegram_app 写好了一个小应用 */
   onApp(name: string): void;
   /** Pi 启动后报告它支持的命令 */
@@ -33,11 +38,18 @@ export class Instance {
   readonly #activity: Activity;
   #pi: PiProcess | undefined;
   #lastError: string | undefined;
+  #forkFrom: string | undefined;
+  #aside: boolean;
+  #lastText = "";
+  /** 正在等这一轮的完整回答 */
+  #answer: PromiseWithResolvers<string> | undefined;
   /** 保证回复按顺序送达 */
   #outbox: Promise<unknown> = Promise.resolve();
 
   constructor(options: InstanceOptions) {
     this.#options = options;
+    this.#forkFrom = options.forkFrom;
+    this.#aside = options.forkFrom !== undefined;
     this.#activity = new Activity(options.telegram, options.thread);
   }
 
@@ -45,8 +57,30 @@ export class Instance {
     if (message.startsWith("/")) {
       const { commands } = await this.request<"get_commands">({ type: "get_commands" });
       message = restoreCommand(message, commands);
+    } else if (this.#aside) {
+      this.#aside = false;
+      message = `${ASIDE_HINT}\n\n${message}`;
     }
     await this.request<"prompt">({ type: "prompt", message, images, streamingBehavior: "steer" });
+  }
+
+  /** 提问并等到这一轮结束，返回最后一段回答。 */
+  async ask(message: string): Promise<string> {
+    const { isStreaming } = await this.request<"get_state">({ type: "get_state" });
+    if (isStreaming || this.#answer) throw new Error("还在忙，等这一轮结束再试");
+    const answer = (this.#answer = Promise.withResolvers<string>());
+    this.#lastText = "";
+    try {
+      const [text] = await Promise.all([answer.promise, this.prompt(message)]);
+      return text;
+    } finally {
+      this.#answer = undefined;
+    }
+  }
+
+  /** 新开的旁会话还没有聊过内容 */
+  get untouched(): boolean {
+    return this.#aside;
   }
 
   /** 中止当前任务。先取消弹窗，否则 Pi 会一直等着回答。 */
@@ -75,6 +109,9 @@ export class Instance {
     if (this.#pi) return this.#pi;
     const { piCommand, cwd, sessionId, dialogs, thread } = this.#options;
     const args = ["--session-id", sessionId, "--extension", EXTENSION, "--append-system-prompt", PHONE_HINT];
+    // 只分叉一次：会话已存在时再带 --fork 会报错
+    if (this.#forkFrom) args.push("--fork", this.#forkFrom);
+    this.#forkFrom = undefined;
     const pi = new PiProcess(piCommand, args, cwd);
     pi.on("event", (event) => this.#handle(event));
     pi.on("ui", async (request) => {
@@ -83,6 +120,7 @@ export class Instance {
     });
     pi.on("exit", (reason) => {
       this.#activity.stop();
+      this.#answer?.reject(new Error("Pi 已退出"));
       if (this.#pi !== pi) return;
       this.#pi = undefined;
       dialogs.cancel(thread);
@@ -112,11 +150,16 @@ export class Instance {
         if (message.role !== "assistant") break;
         this.#lastError = message.stopReason === "error" ? (message.errorMessage ?? "未知错误") : undefined;
         const text = message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
-        if (text.trim()) this.#say(text);
+        if (text.trim()) {
+          this.#lastText = text;
+          this.#say(text);
+        }
         break;
       }
       case "agent_settled":
         this.#activity.stop();
+        if (this.#lastError || event.aborted || !this.#lastText) this.#answer?.reject(new Error("没有得到完整回答"));
+        else this.#answer?.resolve(this.#lastText);
         // 出错后 Pi 会自动重试，到这里仍有错误才说明重试也失败了
         if (this.#lastError) this.#say(`⚠️ ${this.#lastError}`);
         else if (event.aborted) this.#say("⏹ 已停止");

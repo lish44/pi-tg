@@ -123,6 +123,95 @@ test("没有生成新图时不发，图片发送失败时告知保存位置", as
   await fake.waitFor("图片没有发出去");
 });
 
+test("/btw 新开话题，从当前会话分叉，原话题不受影响", async () => {
+  const thread = await open("alpha");
+  fake.say("one", thread);
+  const parent = (await fake.waitFor(":one")).rich_message.markdown.split(":")[1];
+  fake.say("/btw 为什么", thread);
+  const answer = await fake.waitFor(`分叉自${parent}`);
+  const aside = answer.message_thread_id;
+  assert.notEqual(aside, thread);
+  assert.match(answer.rich_message.markdown, /旁会话[\s\S]*为什么/);
+  assert.notEqual(answer.rich_message.markdown.split(":")[1], parent);
+  assert.ok(fake.calls.some(({ method, params }) => method === "createForumTopic" && params.name === "💬 为什么"));
+
+  fake.say("two", aside);
+  assert.equal((await fake.waitFor(":two")).message_thread_id, aside); // 说明只加在第一条消息前
+  fake.say("crash", aside);
+  await fake.waitFor("意外退出");
+  fake.say("three", aside);
+  assert.doesNotMatch((await fake.waitFor(":three")).rich_message.markdown, /分叉自/);
+  fake.say("four", thread);
+  assert.equal((await fake.waitFor(":four")).rich_message.markdown, `alpha:${parent}:four`);
+});
+
+test("/back 把旁会话的总结交给原话题的 Pi，重启后仍然有效", async () => {
+  const thread = await open("alpha");
+  fake.say("one", thread);
+  const parent = (await fake.waitFor(":one")).rich_message.markdown.split(":")[1];
+  fake.say("/btw", thread);
+  const aside = (await fake.waitFor("旁会话已就绪")).message_thread_id;
+  fake.say("/back", aside);
+  await fake.waitFor("还没有内容");
+  fake.say("why", aside);
+  await fake.waitFor("why");
+
+  await shutdown();
+  shutdown = await launch();
+  fake.say("/back", aside);
+  const done = await fake.waitFor("已带回原话题");
+  assert.deepEqual(done.reply_markup.inline_keyboard, [[{ text: "↩️ 回到原话题", url: `https://t.me/demo_bot/${thread}` }]]);
+  const received = await fake.waitFor(`alpha:${parent}:（下面是旁会话带回的结论`);
+  assert.equal(received.message_thread_id, thread);
+  assert.match(received.rich_message.markdown, /总结这个旁会话的结论/);
+  assert.equal((await fake.waitFor("↩️")).message_thread_id, thread);
+});
+
+test("/back 在普通话题或原话题已关闭时给出提示", async () => {
+  const thread = await open("alpha");
+  fake.say("/back", thread);
+  await fake.waitFor("这里不是旁会话");
+  fake.say("/btw why", thread);
+  const aside = (await fake.waitFor("分叉自")).message_thread_id;
+  fake.say("/close", thread);
+  await fake.waitFor("已关闭");
+  fake.say("/back", aside);
+  await fake.waitFor("原话题已经关闭");
+});
+
+test("/close 旁会话时删除话题，并在原话题留下恢复命令", async () => {
+  const thread = await open("alpha");
+  fake.say("/btw why", thread);
+  const aside = (await fake.waitFor("分叉自")).message_thread_id;
+  const opened = await fake.waitFor("已新开旁会话");
+  assert.equal(opened.reply_markup.inline_keyboard[0][0].url, `https://t.me/demo_bot/${aside}`);
+  fake.say("/close", aside);
+  const closed = await fake.waitFor("旁会话已关闭");
+  assert.equal(closed.message_thread_id, thread);
+  assert.match(closed.rich_message.markdown, /pi --session /);
+  const deleted = fake.calls.filter(({ method }) => method === "deleteForumTopic");
+  assert.deepEqual(deleted.map(({ params }) => params.message_thread_id), [aside]);
+});
+
+test("旁会话的话题删除失败时说明情况；普通话题不删除", async () => {
+  const thread = await open("alpha");
+  fake.say("/btw why", thread);
+  const aside = (await fake.waitFor("分叉自")).message_thread_id;
+  fake.failures.set("deleteForumTopic", { status: 400, description: "nope" });
+  fake.say("/close", aside);
+  assert.equal((await fake.waitFor("话题没删掉")).message_thread_id, aside);
+  const before = fake.calls.filter(({ method }) => method === "deleteForumTopic").length;
+  fake.say("/close", thread);
+  await fake.waitFor("已关闭。在电脑上");
+  assert.equal(fake.calls.filter(({ method }) => method === "deleteForumTopic").length, before);
+});
+
+test("没有打开项目时 /btw 给出提示，不新建话题", async () => {
+  fake.say("/btw 为什么", 7);
+  await fake.waitFor("还没有打开项目");
+  assert.ok(!fake.calls.some(({ method }) => method === "createForumTopic"));
+});
+
 test("危险命令在手机上确认，正文原样转义", async () => {
   const thread = await open("alpha");
   fake.say("danger", thread);
@@ -230,6 +319,7 @@ test("Pi 的命令进入菜单，点菜单里的名字能还原", async () => {
   assert.deepEqual(menu.scope, { type: "chat", chat_id: OWNER });
   assert.equal(menu.commands[0].command, "new");
   assert.equal(menu.commands.at(-1).command, "skill_my_tool");
+  assert.ok(!menu.commands.some(({ command }: { command: string }) => command === "btw_new"));
   fake.say("/skill_my_tool 参数", thread);
   await fake.waitFor("/skill:my-tool 参数");
 });

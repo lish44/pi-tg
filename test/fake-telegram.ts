@@ -103,7 +103,7 @@ export class FakeTelegram {
   }
 
   #result(method: string): unknown {
-    if (method === "getMe") return { has_topics_enabled: true };
+    if (method === "getMe") return { username: "demo_bot", has_topics_enabled: true };
     if (method === "createForumTopic") return { message_thread_id: this.#nextId++ };
     if (method.startsWith("send") && method !== "sendChatAction") return { message_id: this.#nextId++ };
     return true;

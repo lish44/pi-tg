@@ -26,6 +26,20 @@ export const commands = new Map<string, Command>([
     },
   ],
   [
+    "btw",
+    {
+      description: "新开旁会话，带上当前上下文：/btw 问题",
+      run: ({ hub, thread, args }) => hub.fork(thread, args),
+    },
+  ],
+  [
+    "back",
+    {
+      description: "把旁会话的结论带回原话题",
+      run: ({ hub, thread }) => hub.back(thread),
+    },
+  ],
+  [
     "apps",
     {
       description: "打开小应用",
@@ -92,7 +106,8 @@ export const commands = new Map<string, Command>([
       description: "清空上下文，开始新会话",
       async run({ hub, thread }) {
         hub.opened(thread);
-        await hub.bind(thread, hub.binding(thread)?.project);
+        const binding = hub.binding(thread);
+        await hub.bind(thread, binding?.project, binding?.parent);
         await hub.say(thread, "已开始新会话。");
       },
     },
@@ -117,13 +132,8 @@ export const commands = new Map<string, Command>([
   [
     "close",
     {
-      description: "关闭项目，可回电脑继续",
-      async run({ hub, thread }) {
-        const { cwd } = hub.opened(thread);
-        const session = hub.binding(thread)?.sessionId;
-        await hub.bind(thread, undefined);
-        await hub.say(thread, `已关闭。在电脑上接着聊：\n\n\`\`\`sh\ncd '${cwd}' && pi --session ${session}\n\`\`\``);
-      },
+      description: "关闭项目；旁会话会连话题一起删除",
+      run: ({ hub, thread }) => hub.shut(thread),
     },
   ],
   [

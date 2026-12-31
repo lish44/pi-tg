@@ -14,6 +14,10 @@ import { transcribe, type Transcribe } from "./voice.ts";
 
 const COMMAND = /^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/;
 const MAX_CHOICES = 50;
+const TOPIC_NAME_LENGTH = 30;
+const SUMMARY_PROMPT =
+  "总结这个旁会话的结论，准备带回原话题。只写分出来之后聊的内容：结论、关键依据、改过的文件和待办。不要调用工具，直接输出总结。";
+const BACK_HINT = "（下面是旁会话带回的结论，供参考。不要因此开始新任务，也不要中断正在做的事；没有在做的事就只回一句“收到”。）";
 
 /** 把 Telegram 的消息和按钮分发到对应话题的 Pi、弹窗、小应用或命令。 */
 export class Hub {
@@ -27,6 +31,7 @@ export class Hub {
   readonly #instances = new Map<number, Instance>();
   readonly #choosing = new Map<number, Promise<Instance | undefined>>();
   #topics = false;
+  #username = "";
 
   constructor(config: Config, telegram: Telegram, state: State, piCommand = "pi", listen = transcribe) {
     this.telegram = telegram;
@@ -43,7 +48,9 @@ export class Hub {
     await this.telegram
       .call("setMySettings", { has_topics_enabled: true, allows_users_to_create_topics: true })
       .catch(console.error);
-    this.#topics = (await this.telegram.call<{ has_topics_enabled?: boolean }>("getMe")).has_topics_enabled ?? false;
+    const me = await this.telegram.call<{ username: string; has_topics_enabled?: boolean }>("getMe");
+    this.#username = me.username;
+    this.#topics = me.has_topics_enabled ?? false;
     if (!this.#topics) console.error("话题模式没有开启：同一时间只能打开一个项目。可在 @BotFather 里手动打开");
   }
 
@@ -79,7 +86,7 @@ export class Hub {
     return instance;
   }
 
-  instance(thread: number): Instance | undefined {
+  instance(thread: number, forkFrom?: string): Instance | undefined {
     const binding = this.binding(thread);
     if (!binding) return undefined;
     let instance = this.#instances.get(thread);
@@ -92,6 +99,7 @@ export class Hub {
         cwd,
         sessionId: binding.sessionId,
         piCommand: this.#piCommand,
+        forkFrom,
         onApp: (name) => this.#report(thread, this.apps.open(thread, cwd, name)),
         onCommands: (list) => void this.#showMenu(list).catch(console.error),
       });
@@ -101,10 +109,10 @@ export class Hub {
   }
 
   /** 让话题使用某个项目和一个全新会话；project 为空则解除绑定。 */
-  async bind(thread: number, project: string | undefined): Promise<void> {
+  async bind(thread: number, project: string | undefined, parent?: number): Promise<void> {
     const previous = this.#instances.get(thread);
     this.#instances.delete(thread);
-    this.#state.bind(thread, project ? { project, sessionId: randomUUID() } : undefined);
+    this.#state.bind(thread, project ? { project, sessionId: randomUUID(), parent } : undefined);
     await previous?.close();
   }
 
@@ -115,6 +123,63 @@ export class Hub {
     const target = reuse ? thread : await this.telegram.createTopic(project);
     await this.bind(target, project);
     await this.say(target, `已打开 **${project}**，直接发消息就行。`);
+  }
+
+  /** 旁会话：新建话题，复制当前会话的上下文，之后两边互不影响。 */
+  async fork(thread: number, question: string): Promise<void> {
+    this.opened(thread);
+    const { project, sessionId } = this.binding(thread)!;
+    if (!this.#topics) throw new Error("旁会话需要先在 @BotFather 里开启话题模式");
+    const title = [...question.replace(/\s+/g, " ")].slice(0, TOPIC_NAME_LENGTH).join("");
+    const target = await this.telegram.createTopic(`💬 ${title || project}`);
+    await this.bind(target, project, thread);
+    const aside = this.instance(target, sessionId)!;
+    try {
+      await aside.request<"get_state">({ type: "get_state" }); // 等分叉完成
+    } catch (error) {
+      await this.bind(target, undefined);
+      throw error;
+    }
+    await this.#link(thread, "已新开旁会话，回答在新话题里。", "💬 打开旁会话", target);
+    if (question) await aside.prompt(question);
+    else await this.say(target, "旁会话已就绪，带着原话题的上下文，直接发消息就行。");
+  }
+
+  /** 总结旁会话，把结论交给原话题的 Pi。 */
+  async back(thread: number): Promise<void> {
+    const aside = this.opened(thread);
+    const parent = this.binding(thread)?.parent;
+    if (parent === undefined) throw new Error("这里不是旁会话，先在项目话题里用 /btw 新开一个");
+    if (!this.binding(parent)) throw new Error("原话题已经关闭，带不回去了");
+    if (aside.untouched) throw new Error("旁会话里还没有内容");
+    const summary = await aside.ask(SUMMARY_PROMPT);
+    // 总结期间原话题可能被关闭或重置，所以现在才取
+    const target = this.opened(parent);
+    await this.say(parent, `↩️ **旁会话的结论**\n\n${summary}`);
+    await target.prompt(`${BACK_HINT}\n\n${summary}`);
+    await this.#link(thread, "已带回原话题。这里可以接着聊，不用了就 /close。", "↩️ 回到原话题", parent);
+  }
+
+  /** 关闭项目。旁会话连话题一起删除，其他话题保留聊天记录。 */
+  async shut(thread: number): Promise<void> {
+    const { cwd } = this.opened(thread);
+    const { sessionId, parent } = this.binding(thread)!;
+    const resume = `在电脑上接着聊：\n\n\`\`\`sh\ncd '${cwd}' && pi --session ${sessionId}\n\`\`\``;
+    await this.bind(thread, undefined);
+    if (parent === undefined) return this.say(thread, `已关闭。${resume}`);
+    try {
+      await this.telegram.deleteTopic(thread);
+    } catch (error) {
+      console.error(error);
+      return this.say(thread, `已关闭，但话题没删掉，可以手动删除。${resume}`);
+    }
+    if (this.binding(parent)) await this.say(parent, `旁会话已关闭，话题已删除。${resume}`);
+  }
+
+  /** 机器人不能替用户切换话题，只能给一个跳转按钮。 */
+  async #link(thread: number, markdown: string, text: string, target: number): Promise<void> {
+    const url = `https://t.me/${this.#username}/${target}`;
+    await this.telegram.send(thread, { markdown }, target ? [[{ text, url }]] : undefined);
   }
 
   async chooseProject(thread: number): Promise<string | undefined> {

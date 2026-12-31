@@ -4,6 +4,8 @@ import { readJson, writeJson } from "./config.ts";
 export interface Binding {
   project: string;
   sessionId: string;
+  /** 旁会话来自哪个话题 */
+  parent?: number;
 }
 
 export interface AppRecord {

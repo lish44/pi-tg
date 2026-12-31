@@ -9,6 +9,8 @@ export interface MenuItem {
 const MAX_ITEMS = 100;
 const NAME_LIMIT = 32;
 const DESCRIPTION_LIMIT = 60;
+/** pi-btw 插件的命令依赖终端悬浮窗，在手机上看不到结果 */
+const TERMINAL_ONLY = /^btw:/;
 const ORDER: PiCommand["source"][] = ["prompt", "skill", "extension"];
 
 /** Telegram 只允许小写字母、数字和下划线，例如 skill:my-tool → skill_my_tool。 */
@@ -19,7 +21,8 @@ function menuName(name: string): string {
 /** 自己的命令排在前面，重名时也以自己的为准。 */
 export function buildMenu(own: MenuItem[], pi: PiCommand[]): MenuItem[] {
   const items = new Map(own.map((item) => [item.command, item]));
-  const sorted = pi.toSorted((a, b) => ORDER.indexOf(a.source) - ORDER.indexOf(b.source));
+  const usable = pi.filter(({ name }) => !TERMINAL_ONLY.test(name));
+  const sorted = usable.toSorted((a, b) => ORDER.indexOf(a.source) - ORDER.indexOf(b.source));
   for (const { name, description, source } of sorted) {
     const command = menuName(name);
     const text = [...(description?.trim() || source).replace(/\s+/g, " ")].slice(0, DESCRIPTION_LIMIT).join("");

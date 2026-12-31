@@ -27,11 +27,8 @@ export interface Update {
   callback_query?: CallbackQuery;
 }
 
-export interface Button {
-  text: string;
-  /** 点击后回传的数据，最长 64 字节 */
-  data: string;
-}
+/** data 是点击后回传的数据，最长 64 字节；url 则直接打开链接 */
+export type Button = { text: string; data: string } | { text: string; url: string };
 
 /** markdown 用于模型输出；html 用于必须原样展示的内容（命令、源码） */
 export type Content = { markdown: string } | { html: string };
@@ -154,6 +151,11 @@ export class Telegram {
     return topic.message_thread_id;
   }
 
+  /** 删除话题和里面的消息。私聊话题没有“关闭”，只能删除。 */
+  async deleteTopic(thread: number): Promise<void> {
+    await this.call("deleteForumTopic", { chat_id: this.#chat, message_thread_id: thread });
+  }
+
   async renameTopic(thread: number, name: string): Promise<void> {
     await this.call("editForumTopic", { chat_id: this.#chat, message_thread_id: thread, name });
   }
@@ -222,7 +224,9 @@ function threadParam(thread: number): object {
 
 function keyboard(buttons?: Button[][]): object {
   if (!buttons?.length) return {};
-  const rows = buttons.map((row) => row.map(({ text, data }) => ({ text, callback_data: data })));
+  const rows = buttons.map((row) =>
+    row.map((button) => ("url" in button ? button : { text: button.text, callback_data: button.data })),
+  );
   return { reply_markup: { inline_keyboard: rows } };
 }
 

@@ -3,6 +3,7 @@
 import { basename, join } from "node:path";
 
 const session = process.argv[process.argv.indexOf("--session-id") + 1];
+const fork = process.argv.includes("--fork") ? process.argv[process.argv.indexOf("--fork") + 1] : undefined;
 const send = (record: object) => process.stdout.write(`${JSON.stringify(record)}\n`);
 
 function reply(text: string): void {
@@ -22,7 +23,7 @@ function receive(command: { id: string; type: string; message?: string; confirme
     process.exit(1);
   }
   const data = {
-    commands: [{ name: "skill:my-tool", description: "测试技能", source: "skill" }],
+    commands: [{ name: "btw:new", description: "终端专用", source: "extension" }, { name: "skill:my-tool", description: "测试技能", source: "skill" }],
     models: [{ id: "small", provider: "p" }, { id: "large", provider: "p" }],
   };
   send({ id, type: "response", command: type, success: true, data });
@@ -41,7 +42,7 @@ function receive(command: { id: string; type: string; message?: string; confirme
     send({ type: "tool_execution_end", toolName: "generate_image", isError: false, result: { details } });
     reply(`${message} 完成`);
   } else {
-    reply(`${basename(process.cwd())}:${session}:${message}`);
+    reply(`${basename(process.cwd())}:${session}:${message}${fork ? ` 分叉自${fork}` : ""}`);
   }
 }
 
