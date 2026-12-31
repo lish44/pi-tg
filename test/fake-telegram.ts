@@ -29,7 +29,10 @@ export class FakeTelegram {
       const method = request.url?.split("/").at(-1) ?? "";
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
-      const params = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+      const type = request.headers["content-type"] ?? "";
+      const params = type.startsWith("multipart/")
+        ? await readForm(Buffer.concat(chunks), type)
+        : JSON.parse(Buffer.concat(chunks).toString() || "{}");
       if (method === "getUpdates") {
         // 和真实服务一致：带上更大的 offset 再来取，才算确认收到
         this.#updates = this.#updates.filter(({ update_id }) => update_id >= params.offset);
@@ -105,6 +108,14 @@ export class FakeTelegram {
     if (method.startsWith("send") && method !== "sendChatAction") return { message_id: this.#nextId++ };
     return true;
   }
+}
+
+/** 解析上传表单，文件换成“文件名:内容”。 */
+async function readForm(body: Buffer, type: string): Promise<Record<string, string>> {
+  const form = await new Response(new Uint8Array(body), { headers: { "content-type": type } }).formData();
+  const params: Record<string, string> = {};
+  for (const [name, value] of form) params[name] = typeof value === "string" ? value : `${value.name}:${await value.text()}`;
+  return params;
 }
 
 /** 找到指定文字的按钮，返回其回传数据。 */

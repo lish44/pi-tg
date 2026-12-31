@@ -101,6 +101,28 @@ test("语音没有内容时提示重说", async () => {
   await fake.waitFor("没有听清");
 });
 
+test("生成的图片自动发到话题里，先于文字回复", async () => {
+  writeFileSync(join(root, "alpha", "cat.png"), "png");
+  const thread = await open("alpha");
+  fake.say("image", thread);
+  await fake.waitFor("image 完成");
+  const methods = fake.calls.map(({ method }) => method);
+  const photo = fake.calls[methods.indexOf("sendPhoto")];
+  assert.deepEqual(photo?.params, { chat_id: String(OWNER), message_thread_id: String(thread), photo: "cat.png:png" });
+  assert.ok(methods.indexOf("sendPhoto") < methods.lastIndexOf("sendRichMessage"));
+});
+
+test("没有生成新图时不发，图片发送失败时告知保存位置", async () => {
+  const thread = await open("alpha");
+  fake.say("image-failed", thread);
+  await fake.waitFor("image-failed 完成");
+  assert.ok(!fake.calls.some(({ method }) => method === "sendPhoto"));
+  writeFileSync(join(root, "alpha", "cat.png"), "png");
+  fake.failures.set("sendPhoto", { status: 400, description: "too big" });
+  fake.say("image", thread);
+  await fake.waitFor("图片没有发出去");
+});
+
 test("危险命令在手机上确认，正文原样转义", async () => {
   const thread = await open("alpha");
   fake.say("danger", thread);

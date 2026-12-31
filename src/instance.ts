@@ -8,7 +8,8 @@ import type { Telegram } from "./telegram.ts";
 
 const EXTENSION = join(import.meta.dirname, "../extension/index.ts");
 const PHONE_HINT =
-  "用户正在手机上通过 Telegram 和你对话。回复尽量简短，先说结论。需要重复执行的操作可以用 telegram_app 做成按钮。";
+  "用户正在手机上通过 Telegram 和你对话。回复尽量简短，先说结论。需要重复执行的操作可以用 telegram_app 做成按钮。generate_image 和 edit_image 成功后，图片会自动发到对话里。";
+const IMAGE_TOOLS = new Set(["generate_image", "edit_image"]);
 
 type Prompt = Extract<RpcCommand, { type: "prompt" }>;
 type Images = Prompt["images"];
@@ -104,6 +105,7 @@ export class Instance {
         break;
       case "tool_execution_end":
         if (event.toolName === "telegram_app" && !event.isError) this.#options.onApp(event.result.details.name);
+        if (IMAGE_TOOLS.has(event.toolName) && !event.isError) this.#sendImage(event.result.details);
         break;
       case "message_end": {
         const { message } = event;
@@ -121,6 +123,19 @@ export class Instance {
         this.#lastError = undefined;
         break;
     }
+  }
+
+  /** 工具失败时也可能带 path（指向原图），有 bytes 才说明生成了新图。 */
+  #sendImage({ path, bytes }: { path?: string; bytes?: number } = {}): void {
+    if (!path || !bytes) return;
+    const { telegram, thread } = this.#options;
+    this.#outbox = this.#outbox
+      .then(() => telegram.sendPhoto(thread, path))
+      .catch((error: unknown) => {
+        console.error(error);
+        return telegram.send(thread, { markdown: `⚠️ 图片没有发出去，保存在电脑上：${path}` });
+      })
+      .catch(console.error);
   }
 
   #say(markdown: string): void {

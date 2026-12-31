@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export interface Message {
@@ -38,6 +40,7 @@ const RICH_LIMIT = 32_000;
 const TEXT_LIMIT = 4_096;
 const POLL_SECONDS = 50;
 const MAX_ATTEMPTS = 4;
+const UPLOAD_MS = 120_000;
 
 export class TelegramError extends Error {
   readonly code: number;
@@ -61,12 +64,14 @@ export class Telegram {
   }
 
   async call<T = unknown>(method: string, params: object = {}, signal?: AbortSignal): Promise<T> {
+    // 上传文件要用表单，由 fetch 自己生成带分隔符的 content-type
+    const upload = params instanceof FormData;
     for (let attempt = 1; ; attempt++) {
       try {
         const response = await fetch(`${this.#base}/bot${this.#token}/${method}`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(params),
+          headers: upload ? {} : { "content-type": "application/json" },
+          body: upload ? params : JSON.stringify(params),
           signal: signal ?? AbortSignal.timeout(30_000),
         });
         const body = (await response.json()) as {
@@ -116,6 +121,15 @@ export class Telegram {
       }
       return id;
     }
+  }
+
+  /** 发送本地图片，上限 10 MB。 */
+  async sendPhoto(thread: number, path: string): Promise<void> {
+    const form = new FormData();
+    form.append("chat_id", String(this.#chat));
+    if (thread) form.append("message_thread_id", String(thread));
+    form.append("photo", new Blob([await readFile(path)]), basename(path));
+    await this.call("sendPhoto", form, AbortSignal.timeout(UPLOAD_MS));
   }
 
   async edit(message: number, content: Content, buttons?: Button[][]): Promise<void> {
