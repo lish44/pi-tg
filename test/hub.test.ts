@@ -33,7 +33,9 @@ afterEach(async () => {
 async function launch(): Promise<() => Promise<void>> {
   const telegram = new Telegram("token", OWNER, url);
   const config = { token: "token", ownerId: OWNER, projectsDir: root };
-  const hub = new Hub(config, telegram, new State(join(root, ".state.json")), FAKE_PI);
+  const hub = new Hub(config, telegram, new State(join(root, ".state.json")), FAKE_PI, async (audio) =>
+    audio.toString() === "silence" ? "" : `听到${audio}`,
+  );
   const stop = new AbortController();
   await hub.start();
   const loop = (async () => {
@@ -83,6 +85,20 @@ test("其他人的消息和点击一律忽略", async () => {
   fake.click("ui:x:0", 0, 666);
   await sleep(200);
   assert.equal(fake.calls.length, before);
+});
+
+test("语音转成文字，回显后交给 Pi", async () => {
+  const thread = await open("alpha");
+  fake.voice("abc", thread);
+  const echo = await fake.waitFor("🎙️ 听到abc");
+  assert.equal(echo.message_thread_id, thread);
+  await fake.waitFor(":听到abc");
+});
+
+test("语音没有内容时提示重说", async () => {
+  const thread = await open("alpha");
+  fake.voice("silence", thread);
+  await fake.waitFor("没有听清");
 });
 
 test("危险命令在手机上确认，正文原样转义", async () => {

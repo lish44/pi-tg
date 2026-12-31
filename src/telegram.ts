@@ -9,7 +9,7 @@ export interface Message {
   caption?: string;
   photo?: { file_id: string }[];
   document?: object;
-  voice?: object;
+  voice?: { file_id: string };
 }
 
 export interface CallbackQuery {

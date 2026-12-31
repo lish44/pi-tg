@@ -22,6 +22,10 @@ export class FakeTelegram {
 
   constructor() {
     this.#server = createServer(async (request, response) => {
+      if (request.url?.startsWith("/file/")) {
+        response.end(request.url.split("/").at(-1));
+        return;
+      }
       const method = request.url?.split("/").at(-1) ?? "";
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -40,7 +44,8 @@ export class FakeTelegram {
         response.end(JSON.stringify({ ok: false, description: failure.description }));
         return;
       }
-      response.end(JSON.stringify({ ok: true, result: this.#result(method) }));
+      const result = method === "getFile" ? { file_path: params.file_id } : this.#result(method);
+      response.end(JSON.stringify({ ok: true, result }));
     });
   }
 
@@ -57,6 +62,12 @@ export class FakeTelegram {
 
   say(text: string, thread = 0, from = OWNER): void {
     this.#push({ message: this.#message(thread, from, text) });
+  }
+
+  /** 发语音；下载到的文件内容就是 fileId 本身。 */
+  voice(fileId: string, thread = 0, from = OWNER): void {
+    const { text: _, ...message } = this.#message(thread, from, "");
+    this.#push({ message: { ...message, voice: { file_id: fileId } } });
   }
 
   click(data: string, thread = 0, from = OWNER): void {

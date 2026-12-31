@@ -10,6 +10,7 @@ import { buildMenu, type MenuItem } from "./menu.ts";
 import type { PiCommand } from "./pi.ts";
 import type { Binding, State } from "./state.ts";
 import type { CallbackQuery, Message, Telegram, Update } from "./telegram.ts";
+import { transcribe, type Transcribe } from "./voice.ts";
 
 const COMMAND = /^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/;
 const MAX_CHOICES = 50;
@@ -22,17 +23,19 @@ export class Hub {
   readonly #config: Config;
   readonly #state: State;
   readonly #piCommand: string;
+  readonly #transcribe: Transcribe;
   readonly #instances = new Map<number, Instance>();
   readonly #choosing = new Map<number, Promise<Instance | undefined>>();
   #topics = false;
 
-  constructor(config: Config, telegram: Telegram, state: State, piCommand = "pi") {
+  constructor(config: Config, telegram: Telegram, state: State, piCommand = "pi", listen = transcribe) {
     this.telegram = telegram;
     this.dialogs = new Dialogs(telegram);
     this.apps = new Apps(telegram, this.dialogs, state);
     this.#config = config;
     this.#state = state;
     this.#piCommand = piCommand;
+    this.#transcribe = listen;
   }
 
   async start(): Promise<void> {
@@ -134,8 +137,8 @@ export class Hub {
   }
 
   async #message(thread: number, message: Message): Promise<void> {
-    const text = message.text ?? message.caption ?? "";
-    if (message.voice || message.document) throw new Error("暂时只支持文字和图片");
+    if (message.document) throw new Error("暂时只支持文字、图片和语音");
+    const text = message.voice ? await this.#listen(thread, message.voice.file_id) : (message.text ?? message.caption ?? "");
     if (!text && !message.photo) return; // 新建话题之类的系统消息
 
     const [, name = "", args = ""] = COMMAND.exec(text) ?? [];
@@ -148,6 +151,15 @@ export class Hub {
     const photo = message.photo?.at(-1); // 最后一张分辨率最高
     const data = photo && (await this.telegram.download(photo.file_id)).toString("base64");
     await instance.prompt(text || "看一下这张图片", data ? [{ type: "image", data, mimeType: "image/jpeg" }] : undefined);
+  }
+
+  /** 语音转文字，并回显结果，方便发现听错的地方。 */
+  async #listen(thread: number, fileId: string): Promise<string> {
+    await this.telegram.typing(thread).catch(console.error);
+    const text = await this.#transcribe(await this.telegram.download(fileId));
+    if (!text) throw new Error("没有听清，请再说一遍");
+    await this.say(thread, `🎙️ ${text}`);
+    return text;
   }
 
   /** 空话题收到消息时先选项目；期间的其他消息共用同一次选择。 */

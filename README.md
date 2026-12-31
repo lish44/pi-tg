@@ -25,7 +25,21 @@ npm run service install   # 或设为开机自启；还有 uninstall / restart /
 | `/model` `/think` `/compact` | 换模型、调思考强度、压缩上下文 |
 | 其他斜杠命令 | 交给 Pi。菜单里的名字会自动还原，例如 `/skill_my_tool` → `/skill:my-tool` |
 
-支持文字和图片。`/close` 会给出在电脑上接着聊的命令；不要在两边同时打开同一个会话。
+支持文字、图片和语音。`/close` 会给出在电脑上接着聊的命令；不要在两边同时打开同一个会话。
+
+## 语音
+
+语音在本机用 Whisper 转成文字，回显后交给 Pi。需要先安装：
+
+```sh
+brew install ffmpeg whisper-cpp
+curl -L --create-dirs -o ~/.cache/whisper/ggml-large-v3-turbo.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+curl -L -o ~/.cache/whisper/ggml-silero-v5.1.2.bin \
+  https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+```
+
+换模型用环境变量 `PI_TG_WHISPER_MODEL` 指定文件路径。
 
 ## 小应用
 
@@ -46,6 +60,7 @@ export default async function ({ action, state = 0 }) {
 Telegram ─ telegram.ts ─ hub.ts ─┬─ commands.ts   斜杠命令
                                  ├─ menu.ts       命令菜单，转换 Pi 的命令名
                                  ├─ instance.ts   一个话题的 Pi（pi.ts 管进程，activity.ts 显示进度）
+                                 ├─ voice.ts      本地语音转文字
                                  ├─ dialogs.ts    按钮确认和文字输入
                                  └─ apps.ts       小应用（app-runner.ts 是子进程入口）
 extension/                       加载到 Pi 里：危险命令拦截、telegram_app 工具
