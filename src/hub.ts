@@ -1,0 +1,197 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
+import { Apps } from "./apps.ts";
+import { commands } from "./commands.ts";
+import type { Config } from "./config.ts";
+import { Dialogs } from "./dialogs.ts";
+import { Instance } from "./instance.ts";
+import { buildMenu, type MenuItem } from "./menu.ts";
+import type { PiCommand } from "./pi.ts";
+import type { Binding, State } from "./state.ts";
+import type { CallbackQuery, Message, Telegram, Update } from "./telegram.ts";
+
+const COMMAND = /^\/(\w+)(?:@\w+)?(?:\s+([\s\S]*))?$/;
+const MAX_CHOICES = 50;
+
+/** 把 Telegram 的消息和按钮分发到对应话题的 Pi、弹窗、小应用或命令。 */
+export class Hub {
+  readonly telegram: Telegram;
+  readonly dialogs: Dialogs;
+  readonly apps: Apps;
+  readonly #config: Config;
+  readonly #state: State;
+  readonly #piCommand: string;
+  readonly #instances = new Map<number, Instance>();
+  readonly #choosing = new Map<number, Promise<Instance | undefined>>();
+  #topics = false;
+
+  constructor(config: Config, telegram: Telegram, state: State, piCommand = "pi") {
+    this.telegram = telegram;
+    this.dialogs = new Dialogs(telegram);
+    this.apps = new Apps(telegram, this.dialogs, state);
+    this.#config = config;
+    this.#state = state;
+    this.#piCommand = piCommand;
+  }
+
+  async start(): Promise<void> {
+    await this.telegram.call("setMyCommands", { commands: ownMenu() });
+    await this.telegram
+      .call("setMySettings", { has_topics_enabled: true, allows_users_to_create_topics: true })
+      .catch(console.error);
+    this.#topics = (await this.telegram.call<{ has_topics_enabled?: boolean }>("getMe")).has_topics_enabled ?? false;
+    if (!this.#topics) console.error("话题模式没有开启：同一时间只能打开一个项目。可在 @BotFather 里手动打开");
+  }
+
+  async close(): Promise<void> {
+    await Promise.all([...this.#instances.values()].map((instance) => instance.close()));
+  }
+
+  /** 只处理主人私聊里的更新，其他一律忽略。不等待完成，话题之间互不阻塞。 */
+  handle({ message, callback_query: click }: Update): void {
+    const source = message ?? click?.message;
+    const sender = message?.from ?? click?.from;
+    if (!source || sender?.id !== this.#config.ownerId || source.chat.id !== this.#config.ownerId) return;
+    const thread = source.message_thread_id ?? 0;
+    this.#report(thread, click ? this.#click(thread, click, source.message_id) : this.#message(thread, source));
+  }
+
+  async say(thread: number, markdown: string): Promise<void> {
+    await this.telegram.send(thread, { markdown });
+  }
+
+  binding(thread: number): Binding | undefined {
+    return this.#state.binding(thread);
+  }
+
+  path(project: string): string {
+    return join(this.#config.projectsDir, project);
+  }
+
+  /** 话题当前的 Pi；没有打开项目时报错。 */
+  opened(thread: number): Instance {
+    const instance = this.instance(thread);
+    if (!instance) throw new Error("这个话题还没有打开项目，先用 /new");
+    return instance;
+  }
+
+  instance(thread: number): Instance | undefined {
+    const binding = this.binding(thread);
+    if (!binding) return undefined;
+    let instance = this.#instances.get(thread);
+    if (!instance) {
+      const cwd = this.path(binding.project);
+      instance = new Instance({
+        telegram: this.telegram,
+        dialogs: this.dialogs,
+        thread,
+        cwd,
+        sessionId: binding.sessionId,
+        piCommand: this.#piCommand,
+        onApp: (name) => this.#report(thread, this.apps.open(thread, cwd, name)),
+        onCommands: (list) => void this.#showMenu(list).catch(console.error),
+      });
+      this.#instances.set(thread, instance);
+    }
+    return instance;
+  }
+
+  /** 让话题使用某个项目和一个全新会话；project 为空则解除绑定。 */
+  async bind(thread: number, project: string | undefined): Promise<void> {
+    const previous = this.#instances.get(thread);
+    this.#instances.delete(thread);
+    this.#state.bind(thread, project ? { project, sessionId: randomUUID() } : undefined);
+    await previous?.close();
+  }
+
+  /** 打开项目：空话题直接使用，否则新建话题；没有话题功能时切换当前对话。 */
+  async open(thread: number, project: string): Promise<void> {
+    if (!(await this.#ensureProject(thread, project))) return;
+    const reuse = !this.#topics || (thread !== 0 && !this.binding(thread));
+    const target = reuse ? thread : await this.telegram.createTopic(project);
+    await this.bind(target, project);
+    await this.say(target, `已打开 **${project}**，直接发消息就行。`);
+  }
+
+  async chooseProject(thread: number): Promise<string | undefined> {
+    const projects = readdirSync(this.#config.projectsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map((entry) => entry.name)
+      .slice(0, MAX_CHOICES);
+    if (!projects.length) throw new Error("还没有项目，用 /new 名字 新建一个");
+    const choice = await this.dialogs.ask(thread, { title: "打开哪个项目？", options: projects });
+    return choice === undefined ? undefined : projects[choice];
+  }
+
+  async #ensureProject(thread: number, project: string): Promise<boolean> {
+    if (basename(project) !== project || project.startsWith(".")) throw new Error("项目名不能包含路径");
+    if (existsSync(this.path(project))) return true;
+    const title = `没有 ${project} 这个项目，要新建吗？`;
+    if ((await this.dialogs.ask(thread, { title, options: ["新建", "取消"] })) !== 0) return false;
+    mkdirSync(this.path(project));
+    return true;
+  }
+
+  async #message(thread: number, message: Message): Promise<void> {
+    const text = message.text ?? message.caption ?? "";
+    if (message.voice || message.document) throw new Error("暂时只支持文字和图片");
+    if (!text && !message.photo) return; // 新建话题之类的系统消息
+
+    const [, name = "", args = ""] = COMMAND.exec(text) ?? [];
+    const command = commands.get(name);
+    if (command) return command.run({ hub: this, thread, args: args.trim() });
+    if (text && this.dialogs.answerText(thread, text)) return;
+
+    const instance = this.instance(thread) ?? (await this.#chooseFor(thread));
+    if (!instance) return;
+    const photo = message.photo?.at(-1); // 最后一张分辨率最高
+    const data = photo && (await this.telegram.download(photo.file_id)).toString("base64");
+    await instance.prompt(text || "看一下这张图片", data ? [{ type: "image", data, mimeType: "image/jpeg" }] : undefined);
+  }
+
+  /** 空话题收到消息时先选项目；期间的其他消息共用同一次选择。 */
+  #chooseFor(thread: number): Promise<Instance | undefined> {
+    const current = this.#choosing.get(thread);
+    if (current) return current;
+    const choosing = (async () => {
+      const project = await this.chooseProject(thread);
+      if (!project) return undefined;
+      await this.bind(thread, project);
+      if (thread) await this.telegram.renameTopic(thread, project).catch(console.error);
+      return this.instance(thread);
+    })().finally(() => this.#choosing.delete(thread));
+    this.#choosing.set(thread, choosing);
+    return choosing;
+  }
+
+  async #click(thread: number, { id, data = "" }: CallbackQuery, message: number): Promise<void> {
+    const separator = data.indexOf(":");
+    const kind = data.slice(0, separator);
+    const payload = data.slice(separator + 1);
+    const expired = kind === "ui" && !this.dialogs.click(payload);
+    const answer = { callback_query_id: id, ...(expired ? { text: "这个按钮已经失效" } : {}) };
+    await this.telegram.call("answerCallbackQuery", answer).catch(console.error);
+    if (kind === "app") await this.apps.click(thread, this.opened(thread).cwd, payload, message);
+  }
+
+  /** 菜单按聊天设置，不分话题，所以显示的是最近启动的那个 Pi 的命令。 */
+  async #showMenu(list: PiCommand[]): Promise<void> {
+    const scope = { type: "chat", chat_id: this.#config.ownerId };
+    await this.telegram.call("setMyCommands", { commands: buildMenu(ownMenu(), list), scope });
+  }
+
+  /** 任务失败时把原因发到话题里。 */
+  #report(thread: number, task: Promise<void>): void {
+    task
+      .catch((error: unknown) => {
+        console.error(error);
+        return this.say(thread, `⚠️ ${error instanceof Error ? error.message : String(error)}`);
+      })
+      .catch(console.error);
+  }
+}
+
+function ownMenu(): MenuItem[] {
+  return [...commands].map(([command, { description }]) => ({ command, description }));
+}
