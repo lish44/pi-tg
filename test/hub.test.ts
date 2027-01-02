@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +143,21 @@ test("按格式发送文件，原图和其他格式按普通文件发", async ()
     assert.equal(call?.params[field], `${name}:data`);
     assert.equal(call?.params.caption, "说明");
     assert.equal(call?.params.message_thread_id, String(thread));
+  }
+});
+
+test("发视频时带上显示的宽高和时长，竖拍的按转正后算", async () => {
+  const thread = await open("alpha");
+  const dir = join(root, "alpha");
+  const ffmpeg = (...args: string[]) => execFileSync("ffmpeg", ["-v", "error", "-y", ...args], { cwd: dir });
+  ffmpeg("-f", "lavfi", "-i", "color=size=180x320:duration=2", "-pix_fmt", "yuv420p", "tall.mp4");
+  ffmpeg("-f", "lavfi", "-i", "color=size=320x180:duration=2", "-pix_fmt", "yuv420p", "wide.mp4");
+  ffmpeg("-display_rotation", "90", "-i", "wide.mp4", "-c", "copy", "phone.mp4");
+  for (const [name, width, height] of [["tall.mp4", "180", "320"], ["wide.mp4", "320", "180"], ["phone.mp4", "180", "320"]]) {
+    fake.say(`send ${name}`, thread);
+    await fake.waitFor(`send ${name} 完成`);
+    const params = fake.calls.findLast(({ method }) => method === "sendVideo")?.params;
+    assert.deepEqual([params?.width, params?.height, params?.duration], [width, height, "2"]);
   }
 });
 

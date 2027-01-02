@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { videoInfo } from "./video.ts";
 
 export interface Message {
   message_id: number;
@@ -147,7 +148,11 @@ export class Telegram {
       form.append("chat_id", String(this.#chat));
       if (thread) form.append("message_thread_id", String(thread));
       if (caption) form.append("caption", caption);
-      if (kind === "video") form.append("supports_streaming", "true");
+      if (kind === "video") {
+        form.append("supports_streaming", "true");
+        // 视频大了 Telegram 不识别尺寸，当成 320×320，竖屏画面会被压扁
+        for (const [key, value] of Object.entries(await videoInfo(path))) form.append(key, String(value));
+      }
       form.append(kind, file, basename(path));
       const method = `send${kind[0]!.toUpperCase()}${kind.slice(1)}`;
       await this.call(method, form, AbortSignal.timeout(UPLOAD_MS));
