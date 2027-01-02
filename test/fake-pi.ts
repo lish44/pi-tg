@@ -2,7 +2,7 @@
 /** 假的 `pi --mode rpc`：按消息内容触发不同行为，不调用模型。 */
 import { basename, join } from "node:path";
 
-const session = process.argv[process.argv.indexOf("--session-id") + 1];
+let session = process.argv[process.argv.indexOf("--session-id") + 1];
 const fork = process.argv.includes("--fork") ? process.argv[process.argv.indexOf("--fork") + 1] : undefined;
 const send = (record: object) => process.stdout.write(`${JSON.stringify(record)}\n`);
 
@@ -22,7 +22,9 @@ function receive(command: { id: string; type: string; message?: string; confirme
     console.error("模拟崩溃");
     process.exit(1);
   }
+  if (message === "/handoff") session = "handed-off";
   const data = {
+    sessionId: session,
     commands: [{ name: "btw:new", description: "终端专用", source: "extension" }, { name: "skill:my-tool", description: "测试技能", source: "skill" }],
     models: [{ id: "small", provider: "p" }, { id: "large", provider: "p" }],
   };

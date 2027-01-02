@@ -101,6 +101,7 @@ export class Hub {
         piCommand: this.#piCommand,
         forkFrom,
         onApp: (name) => this.#report(thread, this.apps.open(thread, cwd, name)),
+        onSession: (sessionId) => this.#state.bind(thread, { ...binding, sessionId }),
         onCommands: (list) => void this.#showMenu(list).catch(console.error),
       });
       this.#instances.set(thread, instance);

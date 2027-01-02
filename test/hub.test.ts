@@ -309,6 +309,21 @@ test("服务重启后话题仍接着原会话，/reset 换新会话", async () =
   assert.notEqual((await fake.waitFor(":three")).rich_message.markdown.replace(":three", ""), first);
 });
 
+test("Pi 自己换会话后，崩溃和服务重启都接着新会话", async () => {
+  const thread = await open("alpha");
+  fake.say("/handoff", thread);
+  await fake.waitFor("handed-off:/handoff");
+  await sleep(200);
+  fake.say("crash", thread);
+  await fake.waitFor("意外退出");
+  fake.say("two", thread);
+  await fake.waitFor("handed-off:two");
+  await shutdown();
+  shutdown = await launch();
+  fake.say("three", thread);
+  await fake.waitFor("handed-off:three");
+});
+
 test("小应用批准后才运行，按钮更新界面并保存数据", async () => {
   writeApp(`export default ({ action, state = 0 }: { action?: string; state?: number }) => {
     const count = action === "add" ? state + 1 : state;

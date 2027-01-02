@@ -28,6 +28,8 @@ export interface InstanceOptions {
   forkFrom?: string;
   /** 模型用 telegram_app 写好了一个小应用 */
   onApp(name: string): void;
+  /** Pi 自己换了会话，例如扩展命令 /handoff */
+  onSession(id: string): void;
   /** Pi 启动后报告它支持的命令 */
   onCommands(commands: PiCommand[]): void;
 }
@@ -37,6 +39,7 @@ export class Instance {
   readonly #options: InstanceOptions;
   readonly #activity: Activity;
   #pi: PiProcess | undefined;
+  #sessionId: string;
   #lastError: string | undefined;
   #forkFrom: string | undefined;
   #aside: boolean;
@@ -48,6 +51,7 @@ export class Instance {
 
   constructor(options: InstanceOptions) {
     this.#options = options;
+    this.#sessionId = options.sessionId;
     this.#forkFrom = options.forkFrom;
     this.#aside = options.forkFrom !== undefined;
     this.#activity = new Activity(options.telegram, options.thread);
@@ -107,8 +111,8 @@ export class Instance {
 
   #start(): PiProcess {
     if (this.#pi) return this.#pi;
-    const { piCommand, cwd, sessionId, dialogs, thread } = this.#options;
-    const args = ["--session-id", sessionId, "--extension", EXTENSION, "--append-system-prompt", PHONE_HINT];
+    const { piCommand, cwd, dialogs, thread } = this.#options;
+    const args = ["--session-id", this.#sessionId, "--extension", EXTENSION, "--append-system-prompt", PHONE_HINT];
     // 只分叉一次：会话已存在时再带 --fork 会报错
     if (this.#forkFrom) args.push("--fork", this.#forkFrom);
     this.#forkFrom = undefined;
@@ -133,10 +137,20 @@ export class Instance {
     return pi;
   }
 
+  /** 换会话没有专门的事件，所以每轮开始时核对；不跟上的话，重启后会回到旧会话。 */
+  async #followSession(): Promise<void> {
+    const pi = this.#pi;
+    const state = await pi?.request<"get_state">({ type: "get_state" });
+    if (!state || this.#pi !== pi || state.sessionId === this.#sessionId) return;
+    this.#sessionId = state.sessionId;
+    this.#options.onSession(state.sessionId);
+  }
+
   #handle(event: JsonAgentSessionEvent): void {
     switch (event.type) {
       case "agent_start":
         this.#activity.start();
+        this.#followSession().catch(console.error);
         break;
       case "tool_execution_start":
         this.#activity.add(describe(event.toolName, event.args));
